@@ -29,16 +29,11 @@ const STRINGS: Record<Locale, Strings> = {
   },
 }
 
-export const stringsFor = (locale: Locale): Strings => STRINGS[locale]
+export const stringsFor = (locale: Locale): Strings => STRINGS[locale] ?? STRINGS.en
 
 const CHINESE = /中文|漢語|汉语|華語|华语|國語|国语|chinese|mandarin|^zh(?:[-_.\s]|$)/i
 const ENGLISH = /英文|英語|english|^en(?:[-_.\s]|$)/i
 
-/**
- * The UI language: the mod's own setting when it names one, then Claude Code's free-text
- * `language` setting, then LC_ALL / LANG; English when none of them says. Any Chinese maps to
- * Traditional Chinese, the only Chinese the mod ships.
- */
 export function pickLocale(input: { option: unknown; claudeLanguage: unknown; envLang: string | undefined }): Locale {
   if (input.option === 'en' || input.option === 'zh-TW') return input.option
   if (typeof input.claudeLanguage === 'string') {
@@ -46,5 +41,6 @@ export function pickLocale(input: { option: unknown; claudeLanguage: unknown; en
     if (CHINESE.test(language)) return 'zh-TW'
     if (ENGLISH.test(language)) return 'en'
   }
-  return /^zh/i.test(input.envLang ?? '') ? 'zh-TW' : 'en'
+  const env = typeof input.envLang === 'string' ? input.envLang.trim() : ''
+  return /^zh(?:[-_.\s]|$)/i.test(env) ? 'zh-TW' : 'en'
 }

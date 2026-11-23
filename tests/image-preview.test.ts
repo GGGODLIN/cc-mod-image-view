@@ -27,6 +27,12 @@ function pngHead(width: number, height: number): string {
   return btoa(String.fromCharCode(...bytes))
 }
 
+const withoutPart = (node: unknown) => {
+  if (typeof node !== 'object' || node === null) return node
+  const { part: _part, ...rest } = node as Record<string, unknown>
+  return rest
+}
+
 test('thumbnails follow image tags on the terminal and leave every other surface alone', async ($, on) => {
   const clock = mock.clock(on)
   let draft = ''
@@ -69,7 +75,9 @@ test('thumbnails follow image tags on the terminal and leave every other surface
   expect(promptReads).toBe(1)
 
   const empty = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(JSON.stringify(await empty.drawn())).toBe('{"type":"Text","props":{},"children":["engine band"]}')
+  const emptyDrawn = await empty.drawn()
+  expect(withoutPart(emptyDrawn)).toEqual({ type: 'Text', props: {}, children: ['engine band'] })
+  expect((emptyDrawn as { part?: { plugin?: string } }).part?.plugin).not.toBe(PLUGIN)
   await empty.unmount()
 
   await clock.advance(200)
@@ -115,7 +123,9 @@ test('thumbnails follow image tags on the terminal and leave every other surface
     props: { isDraft: true, isWorking: false, hint: 'engine hint' },
   })
   expect(await hint.find({ type: 'Image' })).toBeUndefined()
-  expect(await hint.drawn()).toEqual({ type: 'Text', props: {}, children: ['engine band'] })
+  const hintDrawn = await hint.drawn()
+  expect(withoutPart(hintDrawn)).toEqual({ type: 'Text', props: {}, children: ['engine band'] })
+  expect((hintDrawn as { part?: { plugin?: string } }).part?.plugin).not.toBe(PLUGIN)
   await hint.unmount()
 
   draft = 'keep [Image #1]'

@@ -13,68 +13,110 @@ const TILE_CHROME_ROWS = 3
 const TILE_CHROME_COLUMNS = 2
 const GAP = 1
 
-/** The distinct image numbers a draft references, in the order they first appear. */
+const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]
+
+const validSize = (size: Size | null | undefined): Size => {
+  if (
+    size !== null &&
+    size !== undefined &&
+    Number.isFinite(size.width) &&
+    Number.isFinite(size.height) &&
+    size.width > 0 &&
+    size.height > 0
+  ) {
+    return size
+  }
+  return FALLBACK
+}
+
 export function imageNumbers(draft: string): number[] {
+  if (typeof draft !== 'string') return []
   const seen = new Set<number>()
-  for (const match of draft.matchAll(/\[Image #(\d+)\]/g)) seen.add(Number(match[1]))
+  for (const match of draft.matchAll(/\[Image #(\d+)\]/g)) {
+    const n = Number(match[1])
+    if (Number.isSafeInteger(n) && n > 0) seen.add(n)
+  }
   return [...seen]
 }
 
-/** Width and height from a PNG's IHDR chunk, or null when the bytes aren't a PNG. */
 export function pngSize(base64: string): Size | null {
-  // 24 bytes cover the signature and IHDR's width and height; 32 base64 chars decode to exactly 24.
-  const head = Uint8Array.from(atob(base64.slice(0, 32)), char => char.charCodeAt(0))
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-  if (head.length < 24 || signature.some((byte, i) => head[i] !== byte)) return null
+  if (typeof base64 !== 'string') return null
+  const cleaned = base64.replace(/\s+/gu, '')
+  if (cleaned.length < 32) return null
+  let decoded: string
+  try {
+    decoded = atob(cleaned.slice(0, 32))
+  } catch {
+    return null
+  }
+  const head = Uint8Array.from(decoded, char => char.charCodeAt(0))
+  if (head.length < 24 || PNG_HEADER.some((byte, i) => head[i] !== byte)) return null
   const view = new DataView(head.buffer, head.byteOffset, head.byteLength)
   const width = view.getUint32(16)
   const height = view.getUint32(20)
   return width > 0 && height > 0 ? { width, height } : null
 }
 
-/** A picture box `rows` tall that keeps the picture's aspect ratio. */
 export function fitCells(size: Size | null, tileRows = TILE_ROWS): Cells {
-  const { width, height } = size ?? FALLBACK
-  let rows = tileRows
+  const { width, height } = validSize(size)
+  const safeTileRows = Number.isFinite(tileRows) ? Math.max(1, Math.floor(tileRows)) : TILE_ROWS
+  let rows = safeTileRows
   let columns = Math.round((rows * CELL_ASPECT * width) / height)
   if (columns > MAX_COLUMNS) {
     columns = MAX_COLUMNS
     rows = Math.max(1, Math.round((MAX_COLUMNS * height) / (CELL_ASPECT * width)))
   }
-  return { columns: Math.max(MIN_COLUMNS, columns), rows: Math.min(rows, tileRows) }
+  return { columns: Math.max(MIN_COLUMNS, columns), rows: Math.min(rows, safeTileRows) }
 }
 
-/** The largest box inside `maxColumns` × `maxRows` that keeps the picture's aspect ratio; Image caps both at 255. */
 export function fitBox(size: Size | null, maxColumns: number, maxRows: number): Cells {
-  const { width, height } = size ?? FALLBACK
-  const columnsCap = Math.max(1, Math.min(255, maxColumns))
-  const rowsCap = Math.max(1, Math.min(255, maxRows))
+  const { width, height } = validSize(size)
+  const columnsCap = Number.isFinite(maxColumns) ? Math.max(1, Math.min(255, Math.floor(maxColumns))) : 1
+  const rowsCap = Number.isFinite(maxRows) ? Math.max(1, Math.min(255, Math.floor(maxRows))) : 1
   const columns = Math.round((rowsCap * CELL_ASPECT * width) / height)
   if (columns <= columnsCap) return { columns: Math.max(1, columns), rows: rowsCap }
-  return { columns: columnsCap, rows: Math.max(1, Math.round((columnsCap * height) / (CELL_ASPECT * width))) }
+  return { columns: columnsCap, rows: Math.max(1, Math.min(rowsCap, Math.round((columnsCap * height) / (CELL_ASPECT * width)))) }
 }
 
-/**
- * Picture boxes for one row of tiles that fits the band whole, so it never scrolls:
- * the tallest tiles whose chrome fits in `maxRows` and whose total width fits in `bodyColumns`.
- */
+const rowWidth = (cells: readonly Cells[]): number =>
+  cells.reduce((sum, c) => sum + c.columns + TILE_CHROME_COLUMNS, 0) + GAP * Math.max(0, cells.length - 1)
+
 export function fitRow(sizes: readonly (Size | null)[], maxRows: number, bodyColumns: number): Cells[] {
-  const tallest = Math.max(1, Math.min(TILE_ROWS, maxRows - TILE_CHROME_ROWS))
+  if (sizes.length === 0) return []
+  const safeMaxRows = Number.isFinite(maxRows) ? Math.floor(maxRows) : TILE_ROWS + TILE_CHROME_ROWS
+  const safeColumns = Number.isFinite(bodyColumns) ? Math.max(1, Math.floor(bodyColumns)) : MAX_COLUMNS + TILE_CHROME_COLUMNS
+  const tallest = Math.max(1, Math.min(TILE_ROWS, safeMaxRows - TILE_CHROME_ROWS))
   for (let tileRows = tallest; tileRows > 1; tileRows--) {
     const cells = sizes.map(size => fitCells(size, tileRows))
-    const width = cells.reduce((sum, c) => sum + c.columns + TILE_CHROME_COLUMNS, 0) + GAP * (cells.length - 1)
-    if (width <= bodyColumns) return cells
+    if (rowWidth(cells) <= safeColumns) return cells
   }
-  return sizes.map(size => fitCells(size, 1))
+  const base = sizes.map(size => fitCells(size, 1))
+  if (rowWidth(base) <= safeColumns) return base
+  const chromeAndGaps = sizes.length * TILE_CHROME_COLUMNS + GAP * Math.max(0, sizes.length - 1)
+  const available = Math.max(sizes.length, safeColumns - chromeAndGaps)
+  const totalCols = base.reduce((sum, c) => sum + c.columns, 0)
+  let remaining = available
+  return base.map((cell, i) => {
+    const slotsLeft = base.length - i
+    const maxForThis = Math.max(1, remaining - (slotsLeft - 1))
+    const scaled = Math.max(1, Math.min(cell.columns, Math.floor((cell.columns * available) / Math.max(1, totalCols))))
+    const columns = Math.min(scaled, maxForThis)
+    remaining = Math.max(0, remaining - columns)
+    return { columns, rows: 1 }
+  })
 }
 
-// East Asian wide and fullwidth ranges a label may use; everything else here is one cell.
-const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/
+const ZERO_WIDTH = /^[\p{Mn}\p{Me}\p{Cf}\u0000-\u001f\u007f-\u009f]$/u
+const WIDE =
+  /^[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{2fffd}\u{30000}-\u{3fffd}]$/u
 
-/** Terminal cells a string takes. */
 export function cellWidth(text: string): number {
+  if (typeof text !== 'string') return 0
   let width = 0
-  for (const char of text) width += WIDE.test(char) ? 2 : 1
+  for (const char of text) {
+    if (ZERO_WIDTH.test(char)) continue
+    width += WIDE.test(char) ? 2 : 1
+  }
   return width
 }
 
